@@ -79,6 +79,16 @@ function generateAliasName() {
 }
 
 // ── Proxy call ────────────────────────────────────────────────────────────────
+// Each provider words its errors its own way, quota messages included: OVH and
+// Addy `message`, SimpleLogin and Haltman `error` (a string), Infomaniak
+// `error:{code,description,errors[]}`, Cloudflare `errors[]`, and Addy's hourly
+// limit is a plain-text body. An HTML page (a 429 from a rate limiter) says nothing.
+function providerErrorText(d) {
+  if (typeof d === 'string') return /^\s*</.test(d) ? '' : d.trim().slice(0, 300);
+  const e = d?.error;
+  if (e && typeof e === 'object') return e.errors?.[0]?.description || e.description || e.code || '';
+  return d?.message || e || d?.errors?.[0]?.message || '';
+}
 async function pc(provider, method, path, body = null, extra = {}, retries = 2) {
   const payload = { provider, method, path, ...extra };
   if (body !== null && body !== undefined) payload.body = body;
@@ -88,7 +98,7 @@ async function pc(provider, method, path, body = null, extra = {}, retries = 2) 
       if (res.status === 401) throw new Error('Not authorized — set a device token in Options.');
       const text = await res.text();
       let data; try { data = JSON.parse(text); } catch { data = text || null; }
-      if (!res.ok) { const m = data?.message || data?.error; throw new Error(m ? m + ' (HTTP ' + res.status + ')' : 'HTTP ' + res.status); }
+      if (!res.ok) { const m = providerErrorText(data); throw new Error(m ? m + ' (HTTP ' + res.status + ')' : 'HTTP ' + res.status); }
       return data;
     } catch (e) {
       const isNet = e instanceof TypeError || e.message === 'Failed to fetch' || e.message.includes('NetworkError');
