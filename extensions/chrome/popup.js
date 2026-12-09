@@ -1308,6 +1308,22 @@ document.getElementById('p-pills').addEventListener('click', e => {
   if (pill) selectAccount(pill.dataset.id);
 });
 
+// Chrome on macOS opens the popup without focus: the click that activates its
+// window also blurs the select, which closes the menu it just opened. Swallow
+// that click and open the menu once the window is active. Chrome only.
+let _windowFocusAt = -Infinity;
+window.addEventListener('focus', () => { _windowFocusAt = performance.now(); });
+document.getElementById('p-suffix-select').addEventListener('mousedown', e => {
+  const sel = document.getElementById('p-suffix-select');
+  if (typeof sel.showPicker !== 'function') return;
+  if (document.hasFocus() && performance.now() - _windowFocusAt > 100) return;
+  e.preventDefault();
+  setTimeout(() => {
+    sel.focus();
+    try { sel.showPicker(); } catch (_) { /* activation expired: the next click opens it */ }
+  }, 50);
+});
+
 document.getElementById('p-suffix-select').addEventListener('change', function () {
   const acc = ps.accounts.find(a => a.id === ps.selectedAccountId);
   if (acc) {
