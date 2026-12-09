@@ -531,8 +531,14 @@ async function cfCall(acc, method, path, body = null) {
 }
 
 async function cfFetchForAccount(acc) {
-  const data  = await cfCall(acc, 'GET', '/zones/' + acc.zoneId + '/email/routing/rules?per_page=50');
-  const rules = data?.result || [];
+  // 50 is Cloudflare's maximum page size: past it, every rule sits on a later page.
+  const rules = [];
+  for (let page = 1; ; page++) {
+    const data  = await cfCall(acc, 'GET', '/zones/' + acc.zoneId + '/email/routing/rules?per_page=50&page=' + page);
+    const batch = data?.result || [];
+    rules.push(...batch);
+    if (batch.length < 50 || page >= (data?.result_info?.total_pages || 1)) break;
+  }
   return rules
     .filter(r => r.matchers?.some(m => m.type === 'literal' && m.field === 'to'))
     .map(r => {
