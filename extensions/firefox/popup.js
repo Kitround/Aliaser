@@ -15,6 +15,7 @@ const ps = {
   searchQuery:       '',
   sortKey:           'name-asc',
   aliasSeen:         {},   // { "accountId|aliasAddress": epoch ms } — shared with the dashboard
+  hiddenAliases:     {},   // { "accountId|aliasAddress": epoch ms } — SL aliases deleted: paused, not shown
   failedAccounts:    new Set(),   // accountIds whose last fetch failed — their aliases are the cached copy
   selectedAccountId: null,
   currentTabHost:    '',
@@ -136,6 +137,7 @@ async function loadPopupState() {
   ps.zimbraPlatformIds = sd.zimbraPlatformIds || {};
   ps.disabledAliases   = sd.disabledAliases || [];
   ps.aliasSeen         = (sd.aliasSeen && typeof sd.aliasSeen === 'object' && !Array.isArray(sd.aliasSeen)) ? sd.aliasSeen : {};
+  ps.hiddenAliases     = (sd.hiddenAliases && typeof sd.hiddenAliases === 'object' && !Array.isArray(sd.hiddenAliases)) ? sd.hiddenAliases : {};
   if (ad && typeof ad === 'object' && !Array.isArray(ad)) ps.addyContacts = ad;
 
   (sd.consumerKeys || []).forEach(({ id, key }) => {
@@ -368,7 +370,41 @@ async function slFetchForAccount(acc) {
     if (items.length < 20) break;
     page++;
   }
-  return aliases;
+  return slDropHidden(aliases);
+}
+
+// SimpleLogin never lets a deleted address be created again: 30 days in its
+// trash, then in the domain's trash, and only its website lifts that. So a
+// delete from here pauses the alias and hides it (hiddenAliases in state.json),
+// and creating the same address again brings it back (slRevive()).
+// Hidden only while paused: re-enabled elsewhere, it shows again.
+function slDropHidden(list) {
+  const back  = [];
+  const shown = list.filter(a => {
+    const k = seenKey(a);
+    if (!ps.hiddenAliases[k]) return true;
+    if (a.disabled) return false;
+    back.push(k); delete ps.hiddenAliases[k]; return true;
+  });
+  if (back.length) patchState({ hiddenUnset: back });
+  return shown;
+}
+
+// After a 409 on create. The list search skips SimpleLogin's trash (a GET of
+// /api/aliases/<id> does not), so a hit is a live alias of this account.
+async function slRevive(acc, address, note) {
+  const found = (await slCall(acc, 'POST', '/api/v2/aliases?page_id=0', { query: address }))?.aliases?.find(a => a.email === address);
+  if (!found) throw new Error(address + ' cannot be created again: SimpleLogin keeps a deleted address blocked. If it is on your own domain, remove it from that domain\'s trash on app.simplelogin.io first.');
+  const alias = { id: String(found.id), aliasAddress: address, targetAddress: acc.email || acc.label, provider: 'simplelogin', accountId: acc.id, accountLabel: acc.label };
+  const k = seenKey(alias), wasHidden = !!ps.hiddenAliases[k];
+  if (!found.enabled) await slToggleAlias(alias);
+  // A deleted alias comes back with the new note, not the one it was deleted with.
+  if (note || wasHidden) {
+    await slCall(acc, 'PATCH', '/api/aliases/' + alias.id, { note: note || '' });
+    if (note) ps.notes[address] = note; else delete ps.notes[address];
+  }
+  if (wasHidden) { delete ps.hiddenAliases[k]; await patchState({ hiddenUnset: [k] }); }
+  return alias;
 }
 
 async function slGetOptions(acc) {
@@ -411,7 +447,12 @@ async function slCreateAlias(acc, prefix = '', note = '') {
     mailbox_ids:   [mailboxId],
   };
   if (note) body.note = note;
-  const data = await slCall(acc, 'POST', '/api/v3/alias/custom/new', body);
+  let data;
+  try { data = await slCall(acc, 'POST', '/api/v3/alias/custom/new', body); }
+  catch (e) {
+    if (!/\(HTTP 409\)$/.test(e.message)) throw e;
+    return slRevive(acc, body.alias_prefix.toLowerCase() + chosen.suffix, note);
+  }
   if (!data?.email) throw new Error(data?.error || data?.message || JSON.stringify(data) || 'SimpleLogin alias creation failed');
   return {
     id:           String(data.id),
@@ -423,8 +464,11 @@ async function slCreateAlias(acc, prefix = '', note = '') {
   };
 }
 
+// Pauses only: deleteAlias() then hides it. See slDropHidden().
 async function slDeleteAlias(alias) {
-  await slCall(accForAlias(alias), 'DELETE', '/api/aliases/' + alias.id);
+  // toggle flips: a stale card may call enabled an alias already paused, which
+  // the first call then re-enabled.
+  if (!alias.disabled && await slToggleAlias(alias)) await slToggleAlias(alias);
 }
 
 async function slToggleAlias(alias) {
@@ -781,7 +825,9 @@ async function deleteAlias(alias) {
   delete ps.notes[alias.aliasAddress];
   saveNotes({ [alias.aliasAddress]: null });
   if (alias.provider === 'addy' && ps.addyContacts[alias.id]) { delete ps.addyContacts[alias.id]; saveAddyContacts(alias.id); }
-  await patchState({ disabledUnset: [{ accountId: alias.accountId, aliasAddress: alias.aliasAddress }], seenUnset: [seenKey(alias)] });
+  const hide = alias.provider === 'simplelogin' ? { hiddenSet: { [seenKey(alias)]: Date.now() } } : {};
+  Object.assign(ps.hiddenAliases, hide.hiddenSet);
+  await patchState({ disabledUnset: [{ accountId: alias.accountId, aliasAddress: alias.aliasAddress }], seenUnset: [seenKey(alias)], ...hide });
   applyFilter();
   renderList();
   updateCount();

@@ -270,6 +270,9 @@ function patchMap(array $map, $patch, callable $valid) {
 //   disabledUnset     [{accountId, aliasAddress}]
 //   seen              {"accountId|address": ms}  first sighting only, never moved
 //   seenUnset         ["accountId|address"]
+//   hiddenSet         {"accountId|address": ms}  SimpleLogin alias deleted from
+//                                                Aliaser: paused there, hidden here
+//   hiddenUnset       ["accountId|address"]
 //   zimbraPlatformIds {accountId: platformId}
 //   consumerKeyUnset  [accountId]             OVH refused the key
 //   accountSet        {accountId: {isFree|isPremium: bool}}
@@ -282,10 +285,10 @@ function applyStatePatch(array $s, $p) {
     foreach (['disabledSet', 'disabledUnset'] as $k) {
         foreach ($list($k) as $e) if (!$isEntry($e)) return null;
     }
-    foreach (['seenUnset', 'consumerKeyUnset', 'dropAccounts'] as $k) {
+    foreach (['seenUnset', 'hiddenUnset', 'consumerKeyUnset', 'dropAccounts'] as $k) {
         foreach ($list($k) as $v) if (!is_string($v)) return null;
     }
-    foreach (['seen', 'zimbraPlatformIds', 'accountSet'] as $k) {   // maps, keyed by id
+    foreach (['seen', 'hiddenSet', 'zimbraPlatformIds', 'accountSet'] as $k) {   // maps, keyed by id
         if ($list($k) && array_is_list($list($k))) return null;
     }
     $drop = array_flip($list('dropAccounts'));
@@ -311,6 +314,17 @@ function applyStatePatch(array $s, $p) {
         if (isset($drop[strstr((string)$k, '|', true)])) unset($seen[$k]);
     }
     $s['aliasSeen'] = $seen ?: (object)[];
+
+    $hid = (is_array($s['hiddenAliases'] ?? null) && array_values($s['hiddenAliases']) !== $s['hiddenAliases']) ? $s['hiddenAliases'] : [];
+    foreach ($list('hiddenSet') as $k => $v) {
+        if (!is_int($v) && !is_float($v)) return null;
+        $hid[(string)$k] = $v;
+    }
+    foreach ($list('hiddenUnset') as $k) unset($hid[(string)$k]);
+    foreach ($hid as $k => $_) {
+        if (isset($drop[strstr((string)$k, '|', true)])) unset($hid[$k]);
+    }
+    $s['hiddenAliases'] = $hid ?: (object)[];
 
     $zp = is_array($s['zimbraPlatformIds'] ?? null) ? $s['zimbraPlatformIds'] : [];
     foreach ($list('zimbraPlatformIds') as $id => $pid) {
